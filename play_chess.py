@@ -8,6 +8,13 @@ import time
 from openings_ialex import OpeningsIA
 from utils import clean_console
 
+# Load local secrets from .env (gitignored). Falls back to process env vars.
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
 # Descargar y extraer toda la carpeta en ./stockfish
 # https://stockfishchess.org/download/windows/
 stockfish_path = "./stockfish/stockfish-windows-x86-64.exe"

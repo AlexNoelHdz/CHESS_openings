@@ -2,3 +2,4 @@
 !.vscode/launch.json
 stockfish
 __pycache__
+.env
