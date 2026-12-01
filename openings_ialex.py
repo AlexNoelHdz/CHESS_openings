@@ -18,6 +18,7 @@ class OpeningsIA:
         if random:
             b_or_w_input = self.select_random_color()
             opening_shortname = self.select_random_opening()
+        self.b_or_w = b_or_w_input
         self.play_game = self.play_game_function(b_or_w_input)
         self.opening_shortname = opening_shortname
         
@@ -130,8 +131,18 @@ class OpeningsIA:
         return model.predict_proba(features)
 
     def show_position_predictions(self, board, loaded_model):
+        if loaded_model is None:
+            return
         prob = self.predict_position(board.fen(), board.ply(), loaded_model)
-        position_predictions = f"Negras: {'{:.6f}'.format(prob[0][0])}. Blancas:{'{:.6f}'.format(prob[0][1])}"
+        if len(prob[0]) == 3:
+            # LabelEncoder order: Black, Draw, White
+            position_predictions = (
+                f"Negras: {'{:.6f}'.format(prob[0][0])}. "
+                f"Tablas: {'{:.6f}'.format(prob[0][1])}. "
+                f"Blancas: {'{:.6f}'.format(prob[0][2])}"
+            )
+        else:
+            position_predictions = f"Negras: {'{:.6f}'.format(prob[0][0])}. Blancas:{'{:.6f}'.format(prob[0][1])}"
         self.logger.write(position_predictions)
         print(position_predictions)
 

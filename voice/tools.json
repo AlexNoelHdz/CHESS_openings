@@ -1,0 +1,80 @@
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "play_move",
+      "description": "Execute the human player's chess move and get the AI opponent's response. Accepts SAN ('Nf3'), UCI ('e2e4'), or natural language in English or Spanish ('Knight to f3', 'caballo a efe tres', 'pe\u00f3n a e cuatro', 'enroque corto'). Returns the executed moves, position analysis, opening info, victory probabilities, and engine evaluation. Call this ONLY when the player explicitly dictates a move.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "move": {
+            "type": "string",
+            "description": "The player's move exactly as dictated, in SAN, UCI, or natural language (English or Spanish)."
+          }
+        },
+        "required": ["move"]
+      }
+    },
+    "server": {
+      "url": "https://YOUR-NGROK-DOMAIN.ngrok-free.app/vapi/webhook"
+    },
+    "messages": [
+      { "type": "request-start", "content": "" }
+    ],
+    "async": false
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "analyze_position",
+      "description": "Analyze the current board position WITHOUT modifying it. Returns material balance, piece mobility features for both sides, positional strengths and weaknesses, Stockfish evaluation, and XGBoost victory probabilities. Call when the player asks about the position, their advantages, or weaknesses.",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    "server": {
+      "url": "https://YOUR-NGROK-DOMAIN.ngrok-free.app/vapi/webhook"
+    },
+    "messages": [
+      { "type": "request-start", "content": "" }
+    ],
+    "async": false
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "get_opening_info",
+      "description": "Get information about the current opening: name, detected variation, common historical continuations with their frequencies, and whether the position is still within opening theory. Call when the player asks about opening theory or common continuations.",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    "server": {
+      "url": "https://YOUR-NGROK-DOMAIN.ngrok-free.app/vapi/webhook"
+    },
+    "messages": [
+      { "type": "request-start", "content": "" }
+    ],
+    "async": false
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "get_game_state",
+      "description": "Get the current game state without modifying it: FEN, player color, side to move, recent move history, legal moves, check status, and game-over status. Call whenever you are uncertain about the board state.",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    "server": {
+      "url": "https://YOUR-NGROK-DOMAIN.ngrok-free.app/vapi/webhook"
+    },
+    "messages": [
+      { "type": "request-start", "content": "" }
+    ],
+    "async": false
+  }
+]

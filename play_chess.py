@@ -1,7 +1,10 @@
 import chess
 import chess.engine
 from chessboard import display
+import os
 import pickle
+import sys
+import time
 from openings_ialex import OpeningsIA
 from utils import clean_console
 
@@ -12,21 +15,70 @@ stockfish_path = "./stockfish/stockfish-windows-x86-64.exe"
 # Determina si el juego estará generando openings random o los pedirá al usuario
 RANDOM_OPENINGS = True
 
+# Voice mode: moves arrive from the Vapi webhook instead of the console.
+VOICE_MODE = "--voice" in sys.argv or os.environ.get("CHESS_VOICE_MODE", "").lower() in ("1", "true", "yes")
+MODEL_PATH = "./pickles/models/xgoboost_model0410.pkl"
+
+
+def load_model(path=MODEL_PATH):
+    try:
+        with open(path, "rb") as model_file:
+            return pickle.load(model_file)
+    except Exception as exc:
+        print(f"Warning: prediction model unavailable ({exc}). Predictions disabled.")
+        return None
+
+
+adapter = None
+if VOICE_MODE:
+    from voice.chess_adapter import ChessAdapter
+    from voice.vapi_server import start_server_in_thread
+
+    adapter = ChessAdapter()
+    start_server_in_thread(
+        adapter,
+        host=os.environ.get("VOICE_HOST", "127.0.0.1"),
+        port=int(os.environ.get("VOICE_PORT", "8000")),
+    )
+
 while True:
     with chess.engine.SimpleEngine.popen_uci(stockfish_path) as engine:
         clean_console()
         
         if RANDOM_OPENINGS:
             openingsIA = OpeningsIA(engine, random=True)
-            input("'z' para reiniciar. 'x' para cerrar. 'Enter' iniciar:")
+            if not VOICE_MODE:
+                input("'z' para reiniciar. 'x' para cerrar. 'Enter' iniciar:")
         else:
             opening_shortname = input("Apertura a practicar: ")
             b_or_w_input = input("Blancas 'w' o negras 'b': ")
             openingsIA = OpeningsIA(engine, opening_shortname = opening_shortname, b_or_w_input = b_or_w_input)
         
         displayed_board = display.start()
-        loaded_model = pickle.load(open("./pickles/models/xgoboost_model0416_18:06.pkl", 'rb'))
+        loaded_model = load_model()
         board = chess.Board()
+
+        if VOICE_MODE:
+            adapter.attach(
+                board=board,
+                openings_ia=openingsIA,
+                human_is_white=openingsIA.b_or_w == "w",
+                model=loaded_model,
+                engine=engine,
+                displayed_board=displayed_board,
+                chess_logger=openingsIA.logger,
+            )
+            if openingsIA.b_or_w == "b":
+                display.flip(displayed_board)
+            print(f"Voice mode active. You play {'white' if openingsIA.b_or_w == 'w' else 'black'}.")
+            print("Webhook: POST /vapi/webhook | Health: GET /health")
+            while not board.is_game_over() and not openingsIA.restart_game:
+                display.check_for_quit()
+                adapter.ensure_opponent_opening_move()
+                adapter.process_pending()
+                time.sleep(0.05)
+            print(f"Game over: {board.result() if board.is_game_over() else 'restarted'}")
+            continue
 
         while not board.is_game_over() and not openingsIA.restart_game:
             unique_opening_moves, turn_column_name = openingsIA.get_unique_opening_moves(board.turn, board.fullmove_number)
