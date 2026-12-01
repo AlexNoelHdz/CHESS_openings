@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chess Voice Coach</title>
+<style>
+  :root {
+    --light: #ecdab9; --dark: #ae8a68; --bg: #1e2124; --panel: #2a2e33;
+    --accent: #4f9cff; --mic: #e4584f; --ok: #51c272; --text: #e8e6e3;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--text);
+    font-family: "Segoe UI", system-ui, sans-serif;
+    display: flex; align-items: center; justify-content: center; gap: 40px;
+    flex-wrap: wrap; padding: 24px;
+  }
+  /* ---------------- Board ---------------- */
+  .board-wrap { display: grid; grid-template-columns: 28px auto; grid-template-rows: auto 28px; }
+  .ranks { display: grid; grid-template-rows: repeat(8, 1fr); }
+  .ranks span, .files span {
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 600; font-size: 15px; color: #b8b4ae;
+  }
+  .files { grid-column: 2; display: grid; grid-template-columns: repeat(8, 1fr); height: 28px; }
+  #board {
+    display: grid; grid-template-columns: repeat(8, 64px); grid-template-rows: repeat(8, 64px);
+    border: 3px solid #4a423a; border-radius: 4px; overflow: hidden;
+  }
+  .sq { display: flex; align-items: center; justify-content: center; font-size: 46px; line-height: 1;
+        cursor: default; user-select: none; position: relative; }
+  .sq.light { background: var(--light); } .sq.dark { background: var(--dark); }
+  .sq .coord {
+    position: absolute; bottom: 2px; right: 3px; font-size: 10px; font-weight: 700; opacity: .55;
+  }
+  .sq.light .coord { color: #8a6b4f; } .sq.dark .coord { color: #f3e4cb; }
+  .piece-w { color: #fff; text-shadow: 0 0 2px #000, 0 1px 2px rgba(0,0,0,.6); }
+  .piece-b { color: #1a1a1a; text-shadow: 0 0 2px rgba(255,255,255,.35); }
+  /* ---------------- Panel ---------------- */
+  .panel { width: 330px; background: var(--panel); border-radius: 14px; padding: 22px;
+           display: flex; flex-direction: column; gap: 14px; box-shadow: 0 8px 30px rgba(0,0,0,.4); }
+  h1 { font-size: 19px; margin: 0; }
+  .status-row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .chip { background: #3a3f46; border-radius: 999px; padding: 4px 12px; font-size: 13px; }
+  .chip b { color: var(--accent); }
+  #gameover { display: none; background: #5a3b9e33; border: 1px solid #8b6ad1;
+              border-radius: 8px; padding: 8px 12px; font-weight: 600; }
+  /* ---------------- Mic ---------------- */
+  .mic-area { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 8px 0; }
+  #mic {
+    width: 96px; height: 96px; border-radius: 50%; border: none; cursor: pointer;
+    background: var(--mic); color: #fff; font-size: 40px; position: relative;
+    transition: transform .15s, background .3s; outline: none;
+  }
+  #mic:hover { transform: scale(1.06); }
+  #mic:disabled { background: #555b63; cursor: not-allowed; }
+  #mic.live { background: var(--ok); }
+  #mic.live::after {
+    content: ""; position: absolute; inset: -6px; border-radius: 50%;
+    border: 3px solid var(--ok); animation: pulse 1.4s ease-out infinite;
+  }
+  @keyframes pulse { 0% { transform: scale(1); opacity: .9; } 100% { transform: scale(1.45); opacity: 0; } }
+  #vol { width: 100%; height: 6px; background: #3a3f46; border-radius: 3px; overflow: hidden; }
+  #vol > div { height: 100%; width: 0%; background: var(--ok); transition: width .1s; }
+  #micstatus { font-size: 13px; color: #b8b4ae; text-align: center; min-height: 32px; }
+  /* ---------------- Logs ---------------- */
+  .log-title { font-size: 13px; text-transform: uppercase; letter-spacing: .07em; color: #9aa0a6; margin: 4px 0 0; }
+  #moves { font-family: Consolas, monospace; font-size: 14px; background: #22262b;
+           border-radius: 8px; padding: 10px; min-height: 40px; max-height: 90px; overflow-y: auto; }
+  #transcript { font-size: 13px; background: #22262b; border-radius: 8px; padding: 10px;
+                height: 120px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+  .t-user { color: #8fd0ff; } .t-bot { color: #c5e8b7; }
+</style>
+</head>
+<body>
+
+<div class="board-wrap">
+  <div class="ranks" id="ranks"></div>
+  <div id="board"></div>
+  <div class="files" id="files"></div>
+</div>
+
+<div class="panel">
+  <h1>♟ Chess Voice Coach</h1>
+  <div class="status-row">
+    <span class="chip">Juegas: <b id="pcolor">—</b></span>
+    <span class="chip">Turno: <b id="turn">—</b></span>
+    <span class="chip" id="check" style="display:none; color:#ff9d9d;">¡Jaque!</span>
+  </div>
+  <div id="gameover"></div>
+
+  <div class="mic-area">
+    <button id="mic" title="Hablar con el entrenador">🎤</button>
+    <div id="vol"><div></div></div>
+    <div id="micstatus">Cargando configuración…</div>
+  </div>
+
+  <p class="log-title">Jugadas</p>
+  <div id="moves">—</div>
+  <p class="log-title">Conversación</p>
+  <div id="transcript"><span style="color:#777">Pulsa el micrófono para empezar…</span></div>
+</div>
+
+<script type="module">
+const PIECES = { K:"♔",Q:"♕",R:"♖",B:"♗",N:"♘",P:"♙", k:"♚",q:"♛",r:"♜",b:"♝",n:"♞",p:"♟" };
+const boardEl = document.getElementById("board");
+const ranksEl = document.getElementById("ranks");
+const filesEl = document.getElementById("files");
+let flipped = false, builtFlip = null;
+
+function buildGrid() {
+  boardEl.innerHTML = ""; ranksEl.innerHTML = ""; filesEl.innerHTML = "";
+  const files = flipped ? "hgfedcba" : "abcdefgh";
+  const ranks = flipped ? "12345678" : "87654321";
+  for (const r of ranks) ranksEl.insertAdjacentHTML("beforeend", `<span>${r}</span>`);
+  for (const f of files) filesEl.insertAdjacentHTML("beforeend", `<span>${f}</span>`);
+  for (const r of ranks) for (const f of files) {
+    const dark = ((f.charCodeAt(0) - 97) + (+r)) % 2 === 0;
+    boardEl.insertAdjacentHTML("beforeend",
+      `<div class="sq ${dark ? "dark" : "light"}" id="sq-${f}${r}"><span class="coord">${f}${r}</span></div>`);
+  }
+  builtFlip = flipped;
+}
+
+function renderFen(fen) {
+  if (builtFlip !== flipped) buildGrid();
+  document.querySelectorAll("#board .sq .p").forEach(e => e.remove());
+  const rows = fen.split(" ")[0].split("/");
+  for (let ri = 0; ri < 8; ri++) {
+    let fi = 0;
+    for (const ch of rows[ri]) {
+      if (/\d/.test(ch)) { fi += +ch; continue; }
+      const sq = "abcdefgh"[fi] + (8 - ri);
+      const cell = document.getElementById("sq-" + sq);
+      if (cell) cell.insertAdjacentHTML("beforeend",
+        `<span class="p ${ch === ch.toUpperCase() ? "piece-w" : "piece-b"}">${PIECES[ch]}</span>`);
+      fi++;
+    }
+  }
+}
+
+async function poll() {
+  try {
+    const s = await (await fetch("/state")).json();
+    if (!s.success) return;
+    flipped = s.player_color === "black";
+    renderFen(s.fen);
+    document.getElementById("pcolor").textContent = s.player_color === "white" ? "blancas" : "negras";
+    document.getElementById("turn").textContent = s.side_to_move === "white" ? "blancas" : "negras";
+    document.getElementById("check").style.display = s.check ? "" : "none";
+    const mv = s.move_history_san || [];
+    document.getElementById("moves").textContent = mv.length
+      ? mv.map((m, i) => (i % 2 === 0 ? `${Math.floor(i / 2) + 1}. ${m}` : m)).join("  ") : "—";
+    const go = document.getElementById("gameover");
+    if (s.game_over) { go.style.display = ""; go.textContent = `Partida terminada: ${s.result}`; }
+    else go.style.display = "none";
+  } catch { /* server restarting */ }
+}
+buildGrid(); poll(); setInterval(poll, 1000);
+
+/* ---------------- Vapi microphone ---------------- */
+const micBtn = document.getElementById("mic");
+const micStatus = document.getElementById("micstatus");
+const volBar = document.querySelector("#vol > div");
+const transcript = document.getElementById("transcript");
+let vapi = null, live = false;
+
+function say(cls, who, text) {
+  transcript.insertAdjacentHTML("beforeend", `<span class="${cls}"><b>${who}:</b> ${text}</span>`);
+  transcript.scrollTop = transcript.scrollHeight;
+}
+
+try {
+  const cfg = await (await fetch("/config")).json();
+  if (!cfg.vapi_public_key || !cfg.vapi_assistant_id) {
+    micBtn.disabled = true;
+    micStatus.innerHTML = "Configura <code>VAPI_PUBLIC_KEY</code> y <code>VAPI_ASSISTANT_ID</code><br>y reinicia la aplicación para activar la voz.";
+  } else {
+    const { default: Vapi } = await import("https://esm.sh/@vapi-ai/web");
+    vapi = new Vapi(cfg.vapi_public_key);
+    vapi.on("call-start", () => { live = true; micBtn.classList.add("live"); micStatus.textContent = "Escuchando… habla con tu entrenador."; });
+    vapi.on("call-end", () => { live = false; micBtn.classList.remove("live"); volBar.style.width = "0%"; micStatus.textContent = "Llamada terminada. Pulsa para hablar de nuevo."; });
+    vapi.on("volume-level", v => { volBar.style.width = Math.min(100, v * 100) + "%"; });
+    vapi.on("error", e => { micStatus.textContent = "Error de Vapi: " + (e?.message || e); });
+    vapi.on("message", m => {
+      if (m.type === "transcript" && m.transcriptType === "final")
+        say(m.role === "user" ? "t-user" : "t-bot", m.role === "user" ? "Tú" : "Coach", m.transcript);
+    });
+    micBtn.onclick = async () => {
+      if (live) { vapi.stop(); return; }
+      micStatus.textContent = "Conectando…";
+      try { await vapi.start(cfg.vapi_assistant_id); }
+      catch (e) { micStatus.textContent = "No se pudo iniciar: " + (e?.message || e); }
+    };
+    micStatus.textContent = "Listo. Pulsa el micrófono para hablar.";
+  }
+} catch (e) {
+  micBtn.disabled = true;
+  micStatus.textContent = "No se pudo cargar el SDK de Vapi (¿sin internet?).";
+}
+</script>
+</body>
+</html>

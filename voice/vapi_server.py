@@ -16,15 +16,17 @@ import os
 import threading
 import time
 from collections import OrderedDict
+from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 logger = logging.getLogger("voice.vapi_server")
 
 SUPPORTED_TOOLS = ("play_move", "analyze_position", "get_opening_info", "get_game_state")
 
 _DEDUPE_CACHE_SIZE = 256
+_WEB_INDEX = Path(__file__).resolve().parent / "web" / "index.html"
 
 
 def _extract_tool_calls(message):
@@ -59,6 +61,26 @@ def create_app(adapter):
             "game_attached": adapter.board is not None,
             "supported_tools": list(SUPPORTED_TOOLS),
         }
+
+    @app.get("/")
+    def web_view():
+        """Browser view: board with coordinates and the Vapi microphone widget."""
+        return FileResponse(_WEB_INDEX, media_type="text/html")
+
+    @app.get("/config")
+    def web_config():
+        """Public, browser-safe configuration for the Vapi Web SDK."""
+        return {
+            "vapi_public_key": os.environ.get("VAPI_PUBLIC_KEY", ""),
+            "vapi_assistant_id": os.environ.get("VAPI_ASSISTANT_ID", ""),
+        }
+
+    @app.get("/state")
+    def game_state():
+        """Read-only game snapshot for the web board (same thread-safe path as tools)."""
+        if adapter.board is None:
+            return {"success": False, "error": "No game attached yet."}
+        return adapter.submit("get_game_state", {})
 
     @app.post("/vapi/webhook")
     async def vapi_webhook(request: Request):

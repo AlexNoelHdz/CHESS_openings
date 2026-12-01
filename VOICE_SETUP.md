@@ -116,9 +116,21 @@ configuration flow. Requests without the correct secret receive HTTP 401.
 
 ## 10. Start a browser-based voice conversation
 
-1. In the dashboard, open the assistant and click **Talk to Assistant**
-   (browser web call — no phone number needed).
-2. Allow microphone access.
+**Option A — Built-in web view (recommended):** open http://127.0.0.1:8000/
+while the game is running. It shows the board with file/rank coordinates,
+live move list, and an interactive microphone button. To enable the mic,
+set these before starting the app (values from https://dashboard.vapi.ai →
+assistant ID and the *public* key under API Keys):
+
+```powershell
+$env:VAPI_PUBLIC_KEY = "your-public-key"
+$env:VAPI_ASSISTANT_ID = "your-assistant-id"
+py .\play_chess.py --voice
+```
+
+**Option B — Vapi dashboard:** open the assistant and click **Talk to
+Assistant** (browser web call — no phone number needed). Allow microphone
+access.
 
 ## 11. Test the end-to-end integration
 

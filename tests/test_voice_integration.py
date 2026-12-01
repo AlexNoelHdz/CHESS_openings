@@ -295,3 +295,19 @@ def test_health_endpoint(client):
     body = response.json()
     assert body["status"] == "ok"
     assert body["game_attached"] is True
+
+
+def test_web_view_and_state_endpoints(client, monkeypatch):
+    page = client.get("/")
+    assert page.status_code == 200
+    assert "Chess Voice Coach" in page.text
+    assert 'id="mic"' in page.text
+
+    state = client.get("/state").json()
+    assert state["success"] is True
+    assert state["fen"].startswith("rnbqkbnr/")
+
+    monkeypatch.setenv("VAPI_PUBLIC_KEY", "pk-test")
+    monkeypatch.setenv("VAPI_ASSISTANT_ID", "asst-test")
+    config = client.get("/config").json()
+    assert config == {"vapi_public_key": "pk-test", "vapi_assistant_id": "asst-test"}
