@@ -46,6 +46,14 @@
   .chip b { color: var(--accent); }
   #gameover { display: none; background: #5a3b9e33; border: 1px solid #8b6ad1;
               border-radius: 8px; padding: 8px 12px; font-weight: 600; }
+  .newgame { display: flex; gap: 8px; }
+  .newgame select, .newgame button {
+    background: #3a3f46; color: var(--text); border: 1px solid #4b5159; border-radius: 8px;
+    padding: 8px 10px; font-size: 14px; font-family: inherit;
+  }
+  .newgame select { flex: 1; }
+  .newgame button { cursor: pointer; font-weight: 600; background: var(--accent); border-color: var(--accent); color: #fff; }
+  .newgame button:disabled { opacity: .6; cursor: wait; }
   /* ---------------- Mic ---------------- */
   .mic-area { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 8px 0; }
   #mic {
@@ -89,6 +97,14 @@
     <span class="chip" id="check" style="display:none; color:#ff9d9d;">¡Jaque!</span>
   </div>
   <div id="gameover"></div>
+  <div class="newgame">
+    <select id="color" title="Color para la nueva partida">
+      <option value="random">Color aleatorio</option>
+      <option value="white">Jugar con blancas</option>
+      <option value="black">Jugar con negras</option>
+    </select>
+    <button id="newgame">↻ Nueva partida</button>
+  </div>
 
   <div class="mic-area">
     <button id="mic" title="Hablar con el entrenador">🎤</button>
@@ -140,20 +156,29 @@ function renderFen(fen) {
   }
 }
 
+let lastState = null;
+
 async function poll() {
   try {
     const s = await (await fetch("/state")).json();
     if (!s.success) return;
+    lastState = s;
     flipped = s.player_color === "black";
     renderFen(s.fen);
     document.getElementById("pcolor").textContent = s.player_color === "white" ? "blancas" : "negras";
     document.getElementById("turn").textContent = s.side_to_move === "white" ? "blancas" : "negras";
     document.getElementById("check").style.display = s.check ? "" : "none";
+    // move_history_san holds only the most recent plies; number them from their real ply.
     const mv = s.move_history_san || [];
+    const firstPly = s.ply - mv.length;
     document.getElementById("moves").textContent = mv.length
-      ? mv.map((m, i) => (i % 2 === 0 ? `${Math.floor(i / 2) + 1}. ${m}` : m)).join("  ") : "—";
+      ? (firstPly > 0 ? "… " : "") + mv.map((m, i) => {
+          const p = firstPly + i, n = Math.floor(p / 2) + 1;
+          return p % 2 === 0 ? `${n}. ${m}` : (i === 0 ? `${n}… ${m}` : m);
+        }).join("  ")
+      : "—";
     const go = document.getElementById("gameover");
-    if (s.game_over) { go.style.display = ""; go.textContent = `Partida terminada: ${s.result}`; }
+    if (s.game_over) { go.style.display = ""; go.textContent = `Partida terminada: ${s.result}. Pulsa «Nueva partida».`; }
     else go.style.display = "none";
   } catch { /* server restarting */ }
 }
@@ -170,6 +195,40 @@ function say(cls, who, text) {
   transcript.insertAdjacentHTML("beforeend", `<span class="${cls}"><b>${who}:</b> ${text}</span>`);
   transcript.scrollTop = transcript.scrollHeight;
 }
+
+/* ---------------- New game ---------------- */
+const newGameBtn = document.getElementById("newgame");
+newGameBtn.onclick = async () => {
+  const inProgress = lastState && lastState.ply > 0 && !lastState.game_over;
+  if (inProgress && !confirm("¿Abandonar la partida actual y empezar una nueva?")) return;
+  newGameBtn.disabled = true;
+  newGameBtn.textContent = "Preparando…";
+  try {
+    const res = await fetch("/game/new", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ color: document.getElementById("color").value }),
+    });
+    if (!res.ok) throw new Error(`el servidor respondió HTTP ${res.status}`);
+    const s = await res.json();
+    if (!s.success) throw new Error(s.error || s.detail || "error desconocido");
+    await poll();
+    if (vapi && live) {
+      // Keep the live conversation in sync with the restarted board.
+      const ctx = await (await fetch("/call-context")).json();
+      const v = ctx.variableValues || {};
+      vapi.send({ type: "add-message", message: { role: "system", content:
+        `The game was restarted from the web view. Forget the previous game entirely. ` +
+        `New game: the player plays ${v.player_color}; moves so far: ${v.moves}. ` +
+        `Briefly tell the player in Spanish and ask for their move.` } });
+    }
+  } catch (e) {
+    alert("No se pudo iniciar una nueva partida: " + e.message);
+  } finally {
+    newGameBtn.disabled = false;
+    newGameBtn.textContent = "↻ Nueva partida";
+  }
+};
 
 try {
   const cfg = await (await fetch("/config")).json();
@@ -190,7 +249,14 @@ try {
     micBtn.onclick = async () => {
       if (live) { vapi.stop(); return; }
       micStatus.textContent = "Conectando…";
-      try { await vapi.start(cfg.vapi_assistant_id); }
+      try {
+        // Tell the assistant the real game (color, moves) before it says anything.
+        const ctx = await (await fetch("/call-context")).json();
+        const overrides = ctx.success
+          ? { firstMessage: ctx.firstMessage, variableValues: ctx.variableValues }
+          : undefined;
+        await vapi.start(cfg.vapi_assistant_id, overrides);
+      }
       catch (e) { micStatus.textContent = "No se pudo iniciar: " + (e?.message || e); }
     };
     micStatus.textContent = "Listo. Pulsa el micrófono para hablar.";

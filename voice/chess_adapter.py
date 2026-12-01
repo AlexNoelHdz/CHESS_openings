@@ -227,15 +227,64 @@ def normalize_move(board, raw_text):
 # ---------------------------------------------------------------------------
 
 class _Command:
-    __slots__ = ("name", "arguments", "done", "result", "expired", "lock")
+    __slots__ = ("name", "arguments", "done", "result", "expired", "lock", "generation")
 
-    def __init__(self, name, arguments):
+    def __init__(self, name, arguments, generation):
         self.name = name
         self.arguments = arguments
         self.done = threading.Event()
         self.result = None
         self.expired = False
         self.lock = threading.Lock()
+        self.generation = generation
+
+
+# ---------------------------------------------------------------------------
+# Spoken Spanish rendering (for greetings read aloud by the TTS voice)
+# ---------------------------------------------------------------------------
+
+DEFAULT_GREETING_ES = (
+    "Hola, soy tu entrenador de ajedrez. Jugaré contra ti y te ayudaré a comprender "
+    "las ventajas y desventajas de cada posición. Dime tu primer movimiento."
+)
+
+_SPOKEN_PIECES_ES = {"K": "rey", "Q": "dama", "R": "torre", "B": "alfil", "N": "caballo"}
+_SPOKEN_FILES_ES = {
+    "a": "a", "b": "be", "c": "ce", "d": "de", "e": "e", "f": "efe", "g": "ge", "h": "hache",
+}
+_SPOKEN_RANKS_ES = {
+    "1": "uno", "2": "dos", "3": "tres", "4": "cuatro",
+    "5": "cinco", "6": "seis", "7": "siete", "8": "ocho",
+}
+_SPOKEN_RESULTS_ES = {"1-0": "ganaron las blancas", "0-1": "ganaron las negras", "1/2-1/2": "tablas"}
+_COLOR_CHOICES = {"random": None, "white": "w", "black": "b"}
+
+
+def spoken_san_es(san):
+    """Render a SAN move the way it is said aloud in Spanish ("Nf3" -> "caballo a efe tres")."""
+    suffix = ""
+    if san.endswith("#"):
+        san, suffix = san[:-1], ", jaque mate"
+    elif san.endswith("+"):
+        san, suffix = san[:-1], ", jaque"
+    if san.startswith("O-O-O"):
+        return "enroque largo" + suffix
+    if san.startswith("O-O"):
+        return "enroque corto" + suffix
+    promotion = ""
+    if "=" in san:
+        san, promoted = san.split("=", 1)
+        promotion = f", corona {_SPOKEN_PIECES_ES.get(promoted[:1], promoted)}"
+    if san[:1] in _SPOKEN_PIECES_ES:
+        words, san = [_SPOKEN_PIECES_ES[san[0]]], san[1:]
+    else:
+        words = ["peón"]
+    target, origin = san[-2:], san[:-2]
+    for ch in origin.replace("x", ""):  # disambiguation such as "Nbd2" or pawn file in "exd5"
+        words.append(_SPOKEN_FILES_ES.get(ch) or _SPOKEN_RANKS_ES.get(ch, ch))
+    words.append("captura en" if "x" in origin else "a")
+    words.append(f"{_SPOKEN_FILES_ES[target[0]]} {_SPOKEN_RANKS_ES[target[1]]}")
+    return " ".join(words) + promotion + suffix
 
 
 _FEATURE_LABELS = {
@@ -271,11 +320,17 @@ class ChessAdapter:
         self._timeout = command_timeout
         self._engine_time_limit = engine_time_limit
         self._state_lock = threading.Lock()
+        # Incremented on every attach() so commands issued for a previous game never run on a new one.
+        self._generation = 0
+        self._attached = threading.Condition()
         self._handlers = {
             "play_move": self._handle_play_move,
             "analyze_position": self._handle_analyze_position,
             "get_opening_info": self._handle_get_opening_info,
             "get_game_state": self._handle_get_game_state,
+            # Internal commands for the local web view (never exposed as Vapi tools).
+            "new_game": self._handle_new_game,
+            "call_context": self._handle_call_context,
         }
         self.board = None
         self.displayed_board = None
@@ -285,6 +340,7 @@ class ChessAdapter:
         self.chess_logger = None
         self.human_is_white = True
         self.last_opening_fullname = None
+        self.requested_color = None
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -299,6 +355,23 @@ class ChessAdapter:
             self.displayed_board = displayed_board
             self.chess_logger = chess_logger
             self.last_opening_fullname = None
+        with self._attached:
+            self._generation += 1
+            self._attached.notify_all()
+
+    @property
+    def generation(self):
+        return self._generation
+
+    def wait_for_new_game(self, previous_generation, timeout=30.0):
+        """Block until the main loop attaches a game newer than ``previous_generation``."""
+        with self._attached:
+            return self._attached.wait_for(lambda: self._generation > previous_generation, timeout)
+
+    def consume_requested_color(self):
+        """Color ('w'/'b') requested for the next game, or None for random. Main thread only."""
+        color, self.requested_color = self.requested_color, None
+        return color
 
     @property
     def supported_tools(self):
@@ -315,7 +388,7 @@ class ChessAdapter:
         if self._inline:
             with self._state_lock:
                 return self._execute(name, arguments)
-        command = _Command(name, arguments or {})
+        command = _Command(name, arguments or {}, self._generation)
         self._queue.put(command)
         if command.done.wait(self._timeout):
             return command.result
@@ -338,10 +411,18 @@ class ChessAdapter:
                 if command.expired:
                     logger.warning("Skipping stale command '%s'.", command.name)
                     continue
-                with self._state_lock:
-                    command.result = self._execute(command.name, command.arguments)
+                if command.generation != self._generation:
+                    command.result = {
+                        "success": False,
+                        "error": "The game was restarted before this command ran. Call get_game_state.",
+                    }
+                else:
+                    with self._state_lock:
+                        command.result = self._execute(command.name, command.arguments)
                 command.done.set()
             processed += 1
+            if getattr(self.openings_ia, "restart_game", False):
+                break  # remaining commands belong to the old game; the next game rejects them
         return processed
 
     def ensure_opponent_opening_move(self):
@@ -678,3 +759,54 @@ class ChessAdapter:
             "legal_moves_san": sorted(board.san(m) for m in board.legal_moves),
         })
         return state
+
+    def _handle_new_game(self, arguments):
+        """Ask the main loop to start a new game, reusing the existing restart flag."""
+        color = str(arguments.get("color") or "random").lower()
+        if color not in _COLOR_CHOICES:
+            return {"success": False, "error": "color must be 'random', 'white' or 'black'."}
+        self.requested_color = _COLOR_CHOICES[color]
+        self.openings_ia.restart_game = True
+        self._log(f"Voice mode - new game requested (color={color})")
+        return {"success": True, "restarting": True, "color": color}
+
+    def _handle_call_context(self, arguments):
+        """Greeting and game snapshot injected into the Vapi call when it starts."""
+        board = self.board
+        history = self._move_history_san(limit=board.ply() or 1)
+        player = "blancas" if self.human_is_white else "negras"
+        if board.is_game_over():
+            result = _SPOKEN_RESULTS_ES.get(board.result(), board.result())
+            first_message = (
+                f"Hola, soy tu entrenador de ajedrez. La partida actual ya terminó: {result}. "
+                "Pulsa Nueva partida para jugar otra."
+            )
+        elif board.ply() == 0 and self.human_is_white:
+            first_message = DEFAULT_GREETING_ES
+        elif board.ply() == 1 and not self.human_is_white:
+            first_message = (
+                "Hola, soy tu entrenador de ajedrez. En esta partida juegas con negras y yo abrí con "
+                f"{spoken_san_es(history[-1])}. Te ayudaré a comprender las ventajas y desventajas "
+                "de cada posición. Dime tu primer movimiento."
+            )
+        else:
+            last = f" y la última jugada fue {spoken_san_es(history[-1])}" if history else ""
+            first_message = (
+                f"Hola, soy tu entrenador de ajedrez. Continuamos la partida: juegas con {player}{last}. "
+                "Dime tu movimiento."
+            )
+        numbered = " ".join(
+            f"{i // 2 + 1}. {san}" if i % 2 == 0 else san for i, san in enumerate(history)
+        )
+        return {
+            "success": True,
+            "firstMessage": first_message,
+            "variableValues": {
+                "player_color": player,
+                "side_to_move": "blancas" if board.turn == chess.WHITE else "negras",
+                "moves": numbered or "ninguna",
+                "fen": board.fen(),
+                "opening_practiced": getattr(self.openings_ia, "opening_shortname", "") or "",
+                "game_over": "sí" if board.is_game_over() else "no",
+            },
+        }

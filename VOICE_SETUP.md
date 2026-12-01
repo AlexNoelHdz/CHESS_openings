@@ -4,7 +4,8 @@ End-to-end setup for the voice-controlled chess coach. Architecture:
 
 ```
 Microphone/Speakers → Vapi assistant → FastAPI webhook (background thread)
-                → ChessAdapter (thread-safe queue) → existing game loop (Pygame main thread)
+                → ChessAdapter (thread-safe queue) → existing game loop (main thread)
+Browser web view (http://127.0.0.1:8000/) → same FastAPI server → same ChessAdapter
 ```
 
 The existing chess application remains the single source of truth for the
@@ -16,21 +17,21 @@ board state. All commands below are PowerShell (Windows).
 
 ```powershell
 cd "C:\path\to\CHESS_openings"
-pip install fastapi uvicorn pytest httpx
+pip install fastapi uvicorn pytest httpx python-dotenv
 ```
 
 (The core game dependencies — `chess`, `chess-board`, `pandas`, `numpy`,
 `scikit-learn`, `xgboost` — must already be installed, plus the Stockfish
 binary at `.\stockfish\stockfish-windows-x86-64.exe`.)
 
-## 2. Configure the webhook secret
+## 2. Configure secrets in `.env`
 
 ```powershell
-Copy-Item .env.example .env   # reference only; variables are read from the environment
-$env:VAPI_WEBHOOK_SECRET = "replace-with-a-long-random-secret"
+Copy-Item .env.example .env   # .env is gitignored and loaded automatically
+notepad .env                  # set VAPI_WEBHOOK_SECRET, VAPI_PRIVATE_KEY, VAPI_PUBLIC_KEY
 ```
 
-Never commit the real secret.
+Never commit the real values.
 
 ## 3. Start the chess application with voice integration
 
@@ -38,15 +39,17 @@ Never commit the real secret.
 py .\play_chess.py --voice
 ```
 
-Or equivalently:
+A random opening and color are selected and the server starts on
+`http://127.0.0.1:8000` in a background thread. In voice mode the browser view
+at http://127.0.0.1:8000/ is the board, so the Pygame window is not opened.
+To also show it (closing it stops the whole app):
 
 ```powershell
-$env:CHESS_VOICE_MODE = "1"
-py .\play_chess.py
+py .\play_chess.py --voice --pygame
 ```
 
-The Pygame board opens, a random opening and color are selected, and the
-webhook server starts on `http://127.0.0.1:8000` in a background thread.
+Stop the app with `Ctrl+C`. After a game ends the app keeps the final position
+until you press **Nueva partida** in the web view.
 
 ## 4. Verify the health endpoint
 
@@ -55,19 +58,25 @@ Invoke-RestMethod http://127.0.0.1:8000/health
 # Expected: status=ok, game_attached=True
 ```
 
-## 5. Expose the local server through an ngrok HTTPS tunnel
+## 5. Expose the local server through an HTTPS tunnel
 
-Install ngrok from https://ngrok.com/download, then:
+Vapi's servers must reach `POST /vapi/webhook`. Either option works:
+
+**VS Code port forwarding (no extra install):** open the **Ports** panel →
+**Forward a Port** → `8000` → right-click → **Port Visibility → Public**, and
+copy the forwarded address (e.g. `https://xxxx-8000.usw3.devtunnels.ms`).
+
+**ngrok:** install from https://ngrok.com/download, then:
 
 ```powershell
+ngrok config add-authtoken YOUR_AUTHTOKEN
 ngrok http 8000
 ```
 
-Copy the HTTPS forwarding URL, e.g. `https://abc123.ngrok-free.app`.
-Verify it works:
+Verify the public URL:
 
 ```powershell
-Invoke-RestMethod https://abc123.ngrok-free.app/health
+Invoke-RestMethod https://YOUR-PUBLIC-URL/health
 ```
 
 ## 6. Create a Vapi assistant
@@ -85,12 +94,26 @@ Invoke-RestMethod https://abc123.ngrok-free.app/health
 
 ## 7. Configure the function tools
 
+**Automated (recommended):** with `VAPI_PRIVATE_KEY`, `VAPI_WEBHOOK_SECRET` and
+`VOICE_PUBLIC_URL` (the tunnel URL from step 5) in `.env`, run:
+
+```powershell
+python voice\setup_vapi.py
+```
+
+It creates or updates the four tools and the assistant (prompt, greeting,
+Spanish transcriber and voice) and prints the `VAPI_ASSISTANT_ID` to add to
+`.env`. Re-run it whenever the tunnel URL or `voice\assistant_prompt.md`
+changes. Steps 7–9 below describe the equivalent manual configuration.
+
+**Manual:**
+
 1. In the dashboard go to **Tools → Create Tool → Function tool**.
 2. Create the four tools defined in `voice\tools.json`:
    `play_move`, `analyze_position`, `get_opening_info`, `get_game_state`.
    Copy each `function` block (name, description, parameters) exactly.
-3. Set each tool's **Server URL** to your ngrok URL + path:
-   `https://abc123.ngrok-free.app/vapi/webhook`
+3. Set each tool's **Server URL** to your tunnel URL + path:
+   `https://YOUR-PUBLIC-URL/vapi/webhook`
 4. Keep tools **synchronous** (Async Mode off) — the assistant must receive
    the chess analysis before speaking.
 5. Attach all four tools to the assistant (**Assistant → Tools → Add Tool**).
@@ -117,27 +140,32 @@ configuration flow. Requests without the correct secret receive HTTP 401.
 ## 10. Start a browser-based voice conversation
 
 **Option A — Built-in web view (recommended):** open http://127.0.0.1:8000/
-while the game is running. It shows the board with file/rank coordinates,
-live move list, and an interactive microphone button. To enable the mic,
-set these before starting the app (values from https://dashboard.vapi.ai →
-assistant ID and the *public* key under API Keys):
+while the game is running. It shows the board with file/rank coordinates, the
+live move list, a **Nueva partida** button with a color selector
+(random/white/black), and an interactive microphone button. The mic needs
+`VAPI_PUBLIC_KEY` and `VAPI_ASSISTANT_ID` in `.env`.
 
-```powershell
-$env:VAPI_PUBLIC_KEY = "your-public-key"
-$env:VAPI_ASSISTANT_ID = "your-assistant-id"
-py .\play_chess.py --voice
-```
+When the call starts, the page sends the real game state to the assistant
+(`assistantOverrides.variableValues`) and a game-aware greeting: the default
+greeting for a new game as white, or one that mentions your color and the
+AI's last move otherwise. Pressing **Nueva partida** during a call also
+informs the assistant that the game was restarted.
+
+> Tip: open the web view in Edge/Chrome at http://127.0.0.1:8000/. While port
+> 8000 is forwarded, VS Code's integrated browser rewrites that address to the
+> public tunnel URL, so the page then depends on the tunnel's latency.
 
 **Option B — Vapi dashboard:** open the assistant and click **Talk to
 Assistant** (browser web call — no phone number needed). Allow microphone
-access.
+access. The game snapshot variables are empty in this mode, so the assistant
+calls `get_game_state` first.
 
 ## 11. Test the end-to-end integration
 
 With the game running (`py .\play_chess.py --voice`) and the web call active:
 
 1. Say: **"Peón a e cuatro"** (or "Pawn to e4").
-2. Watch the move appear on the Pygame board, followed by the AI's response.
+2. Watch the move appear on the web board, followed by the AI's response.
 3. Listen to the assistant explain the position in Spanish and announce the
    opponent's move.
 4. Ask: **"¿Cuáles son las debilidades de mi posición?"** → `analyze_position`.
@@ -157,16 +185,27 @@ python -m pytest tests\test_voice_integration.py -v
   crashed before `adapter.attach` — check the console.
 - HTTP 401 from the webhook: the `x-vapi-secret` header doesn't match
   `VAPI_WEBHOOK_SECRET`.
-- Tool timeouts: the Pygame window may be blocked; the game loop must be
-  running to drain the command queue (timeout: 30 s).
+- Tool timeouts: the game loop must be running to drain the command queue
+  (timeout: 30 s). Commands issued for a game that was restarted are rejected
+  instead of being applied to the new game.
+- HTTP 504 or TLS errors through the tunnel while `/health` works locally: the
+  tunnel relay cannot reach this machine (corporate networks may interfere).
+  Re-forward the port or switch tunnel provider, then re-run
+  `python voice\setup_vapi.py` with the new `VOICE_PUBLIC_URL`.
+- The assistant claims a move is illegal without calling a tool: check the
+  call in **Dashboard → Logs**; the prompt requires `play_move` for every
+  dictated move.
 - If you play black, the machine makes its first move automatically a moment
   after the game starts.
 
 ### Known limitations
 
 - In voice mode, console (keyboard-typed) moves are disabled for the current
-  game; the Pygame window controls (ESC/close) still work. Non-voice mode
-  (`py .\play_chess.py`) is unchanged.
+  game. Non-voice mode (`py .\play_chess.py`) is unchanged and still uses the
+  Pygame window.
+- The web view and its endpoints (`/`, `/state`, `/config`, `/call-context`,
+  `/game/new`) are reachable through the public tunnel URL. Only the webhook is
+  secret-protected; the tunnel URL itself should be treated as private.
 - Victory probabilities come from `pickles/models/xgoboost_model0410.pkl`
   (3 classes: black/draw/white). If the pickle cannot load, predictions are
   reported as unavailable instead of invented.

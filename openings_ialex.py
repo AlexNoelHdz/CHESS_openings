@@ -10,13 +10,14 @@ import numpy as np
 import random
 
 class OpeningsIA:
-    def __init__(self, engine, random = False, opening_shortname = 'Sicilian Defense', b_or_w_input = 'b', logs_path = "./logs") -> None:
+    def __init__(self, engine, random = False, opening_shortname = 'Sicilian Defense', b_or_w_input = 'b', logs_path = "./logs", fixed_color = None) -> None:
         self.restart_game = False
         self.engine = engine
         self.logger = ChessLogger(logs_path)
         self.df_hist_moves = self.load_historical_games()
         if random:
-            b_or_w_input = self.select_random_color()
+            # fixed_color ('w'/'b') keeps the random opening but lets the player choose a side.
+            b_or_w_input = fixed_color or self.select_random_color()
             opening_shortname = self.select_random_opening()
         self.b_or_w = b_or_w_input
         self.play_game = self.play_game_function(b_or_w_input)

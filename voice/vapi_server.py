@@ -20,6 +20,8 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 logger = logging.getLogger("voice.vapi_server")
 
@@ -27,6 +29,10 @@ SUPPORTED_TOOLS = ("play_move", "analyze_position", "get_opening_info", "get_gam
 
 _DEDUPE_CACHE_SIZE = 256
 _WEB_INDEX = Path(__file__).resolve().parent / "web" / "index.html"
+
+
+class NewGameRequest(BaseModel):
+    color: str = "random"
 
 
 def _extract_tool_calls(message):
@@ -69,7 +75,7 @@ def create_app(adapter):
 
     @app.get("/config")
     def web_config():
-        """Public, browser-safe configuration for the Vapi Web SDK."""
+        """Browser-safe configuration for the Vapi Web SDK (publishable key only)."""
         return {
             "vapi_public_key": os.environ.get("VAPI_PUBLIC_KEY", ""),
             "vapi_assistant_id": os.environ.get("VAPI_ASSISTANT_ID", ""),
@@ -80,6 +86,26 @@ def create_app(adapter):
         """Read-only game snapshot for the web board (same thread-safe path as tools)."""
         if adapter.board is None:
             return {"success": False, "error": "No game attached yet."}
+        return adapter.submit("get_game_state", {})
+
+    @app.get("/call-context")
+    def call_context():
+        """First message and game snapshot passed to vapi.start() as assistant overrides."""
+        if adapter.board is None:
+            return {"success": False, "error": "No game attached yet."}
+        return adapter.submit("call_context", {})
+
+    @app.post("/game/new")
+    def new_game(request: NewGameRequest):
+        """Restart through the main loop and return the new game's state once it is attached."""
+        if adapter.board is None:
+            return {"success": False, "error": "No game attached yet."}
+        previous_generation = adapter.generation
+        outcome = adapter.submit("new_game", {"color": request.color})
+        if not outcome.get("success"):
+            return outcome
+        if not adapter.wait_for_new_game(previous_generation, timeout=30):
+            return {"success": False, "error": "Timed out waiting for the new game to start."}
         return adapter.submit("get_game_state", {})
 
     @app.post("/vapi/webhook")
@@ -120,7 +146,8 @@ def create_app(adapter):
                 entry = {"toolCallId": call_id, "error": f"Unsupported tool: {name}"}
                 status = "unsupported"
             else:
-                outcome = adapter.submit(name, arguments)
+                # submit() blocks until the game loop answers; keep the event loop free meanwhile.
+                outcome = await run_in_threadpool(adapter.submit, name, arguments)
                 entry = {"toolCallId": call_id, "result": json.dumps(outcome)}
                 status = "ok" if outcome.get("success") else "tool_reported_error"
             duration_ms = (time.perf_counter() - started) * 1000

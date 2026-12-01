@@ -6,6 +6,8 @@ historical dataset) are mocked or omitted so the suite stays fast.
 
 import json
 import sys
+import threading
+import time
 from pathlib import Path
 
 import chess
@@ -15,7 +17,13 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from voice.chess_adapter import ChessAdapter, MoveInterpretationError, normalize_move
+from voice.chess_adapter import (
+    DEFAULT_GREETING_ES,
+    ChessAdapter,
+    MoveInterpretationError,
+    normalize_move,
+    spoken_san_es,
+)
 from voice.vapi_server import create_app
 
 
@@ -28,6 +36,7 @@ class FakeOpenings:
         self.opening_shortname = "Test Opening"
         self.book_moves = book_moves or {}
         self.filtered_with = []
+        self.restart_game = False
 
     def get_unique_opening_moves(self, turn, fullmove_number):
         turn_str = "0w" if turn else "1b"
@@ -311,3 +320,76 @@ def test_web_view_and_state_endpoints(client, monkeypatch):
     monkeypatch.setenv("VAPI_ASSISTANT_ID", "asst-test")
     config = client.get("/config").json()
     assert config == {"vapi_public_key": "pk-test", "vapi_assistant_id": "asst-test"}
+
+
+# ---------------------------------------------------------------------------
+# New game and call context (web view)
+# ---------------------------------------------------------------------------
+
+def test_new_game_endpoint_restarts_with_requested_color(client):
+    adapter = client.adapter
+    old_openings = adapter.openings_ia
+
+    def fake_main_loop():  # mirrors play_chess.py: wait for the flag, then attach a new game
+        deadline = time.time() + 5
+        while not old_openings.restart_game and time.time() < deadline:
+            time.sleep(0.01)
+        color = adapter.consume_requested_color()
+        adapter.attach(board=chess.Board(), openings_ia=FakeOpenings(), human_is_white=color != "b")
+
+    threading.Thread(target=fake_main_loop, daemon=True).start()
+    adapter.board.push_san("e4")
+    body = client.post("/game/new", json={"color": "black"}).json()
+    assert body["success"] is True
+    assert body["player_color"] == "black"
+    assert body["ply"] == 0
+
+
+def test_new_game_rejects_invalid_color():
+    adapter = make_adapter()
+    result = adapter.submit("new_game", {"color": "purple"})
+    assert result["success"] is False
+    assert adapter.openings_ia.restart_game is False
+
+
+def test_queued_command_from_previous_game_is_not_executed():
+    adapter = ChessAdapter(command_timeout=5)
+    old_board = chess.Board()
+    adapter.attach(board=old_board, openings_ia=FakeOpenings(), human_is_white=True)
+    result = {}
+    worker = threading.Thread(target=lambda: result.update(adapter.submit("play_move", {"move": "e4"})))
+    worker.start()
+    while adapter._queue.empty():
+        time.sleep(0.01)
+    new_board = chess.Board()
+    adapter.attach(board=new_board, openings_ia=FakeOpenings(), human_is_white=True)  # restart
+    adapter.process_pending()
+    worker.join(5)
+    assert result["success"] is False
+    assert "restarted" in result["error"]
+    assert old_board.ply() == 0 and new_board.ply() == 0
+
+
+def test_call_context_greeting_matches_game_state():
+    fresh = make_adapter().submit("call_context", {})
+    assert fresh["firstMessage"] == DEFAULT_GREETING_ES
+    assert fresh["variableValues"]["player_color"] == "blancas"
+
+    openings = FakeOpenings(book_moves={"0w_1": [("Nf3", 10)]})
+    as_black = make_adapter(human_is_white=False, openings=openings)
+    as_black.ensure_opponent_opening_move()
+    context = as_black.submit("call_context", {})
+    assert "juegas con negras" in context["firstMessage"]
+    assert "caballo a efe tres" in context["firstMessage"]
+    assert context["variableValues"]["moves"] == "1. Nf3"
+
+
+@pytest.mark.parametrize("san,spoken", [
+    ("Nf3", "caballo a efe tres"),
+    ("exd5", "peón e captura en de cinco"),
+    ("O-O", "enroque corto"),
+    ("Qxh7#", "dama captura en hache siete, jaque mate"),
+    ("e8=Q+", "peón a e ocho, corona dama, jaque"),
+])
+def test_spoken_san_es(san, spoken):
+    assert spoken_san_es(san) == spoken
